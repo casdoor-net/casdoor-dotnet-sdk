@@ -137,6 +137,13 @@ public static class CasdoorClientOptionsExtension
         // ReSharper disable once LoopCanBeConvertedToQuery
         foreach (var cert in options.Protocols.JwtCert)
         {
+            // ML-DSA and composite ML-DSA certificates aren't supported by X509Certificate2
+            if (CasdoorPqcSecurityKey.TryLoadCertificateFile(cert.FilePath, out var pqcKey))
+            {
+                signKeys.Add(pqcKey!);
+                continue;
+            }
+
             X509Certificate2 certificate2 = new X509Certificate2(
                 cert.FilePath, cert.Password
             );
@@ -160,7 +167,24 @@ public static class CasdoorClientOptionsExtension
     {
         var configuration = await options.GetOpenIdConnectConfigurationAsync();
         options.Protocols.TokenValidationParameters ??= DefaultTokenValidationParameters;
-        options.Protocols.TokenValidationParameters.IssuerSigningKeys = configuration.SigningKeys;
+        var signKeys = new List<SecurityKey>(configuration.SigningKeys);
+        // IdentityModel skips the AKP keys of ML-DSA and composite ML-DSA certificates
+        foreach (var jsonWebKey in configuration.JsonWebKeySet?.Keys ?? Enumerable.Empty<JsonWebKey>())
+        {
+            if (jsonWebKey.Kty != "AKP" || !CasdoorPqcSecurityKey.IsPostQuantumAlgorithm(jsonWebKey.Alg))
+            {
+                continue;
+            }
+            try
+            {
+                signKeys.Add(CasdoorPqcSecurityKey.FromJsonWebKey(jsonWebKey));
+            }
+            catch (Exception)
+            {
+                // Skip the malformed keys like IdentityModel does
+            }
+        }
+        options.Protocols.TokenValidationParameters.IssuerSigningKeys = signKeys;
     }
 
     public static CasdoorOptions Validate(this CasdoorOptions options)
@@ -232,7 +256,9 @@ public static class CasdoorClientOptionsExtension
             options.Protocols.OpenIdConnectConfiguration.JsonWebKeySet ??= new JsonWebKeySet();
             foreach (var key in options.Protocols.TokenValidationParameters.IssuerSigningKeys)
             {
-                var jwk = JsonWebKeyConverter.ConvertFromSecurityKey(key);
+                var jwk = key is CasdoorPqcSecurityKey pqcKey
+                    ? pqcKey.ToJsonWebKey()
+                    : JsonWebKeyConverter.ConvertFromSecurityKey(key);
                 options.Protocols.OpenIdConnectConfiguration.JsonWebKeySet.Keys.Add(jwk);
             }
             options.Protocols.OpenIdConnectConfigurationManager ??=

@@ -13,6 +13,7 @@
 // limitations under the License.
 
 using System;
+using System.Collections.Generic;
 using Casdoor.Client;
 using Microsoft.AspNetCore.Authentication;
 using Microsoft.AspNetCore.Authentication.OpenIdConnect;
@@ -21,6 +22,7 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.IdentityModel.Protocols.OpenIdConnect;
 using Microsoft.AspNetCore.Identity;
 using Microsoft.AspNetCore.Authentication.JwtBearer;
+using Microsoft.IdentityModel.Tokens;
 
 namespace Casdoor.AspNetCore.Authentication
 {
@@ -82,6 +84,8 @@ namespace Casdoor.AspNetCore.Authentication
                     options.RequireHttpsMetadata = casdoorOptions.RequireHttpsMetadata;
                     options.ResponseMode = OpenIdConnectResponseMode.Query;
                     options.ResponseType = OpenIdConnectResponseType.Code;
+                    options.TokenValidationParameters.IssuerSigningKeys =
+                        WithPostQuantumKeys(options.TokenValidationParameters.IssuerSigningKeys, casdoorOptions);
                 });
             builder.AddOpenIdConnect(CasdoorDefaults.AuthenticationScheme, CasdoorDefaults.AuthenticationScheme, openIdOptionAction);
             return builder;
@@ -99,10 +103,39 @@ namespace Casdoor.AspNetCore.Authentication
                     options.Authority = casdoorOptions.Protocols.Authority;
                     options.Audience = casdoorOptions.Protocols.Audience;
                     options.RequireHttpsMetadata = casdoorOptions.RequireHttpsMetadata;
+                    options.TokenValidationParameters.IssuerSigningKeys =
+                        WithPostQuantumKeys(options.TokenValidationParameters.IssuerSigningKeys, casdoorOptions);
                 }
             );
             builder.AddJwtBearer(JwtBearerDefaults.AuthenticationScheme, JwtBearerDefaults.AuthenticationScheme, jwtBearerOptionAction);
             return builder;
+        }
+
+        // The handlers only use the keys in the discovery document they can parse, so the ML-DSA and composite ML-DSA
+        // keys loaded by the Casdoor client (from JwtCert or the AKP keys of the JWKS) are added here. They are read
+        // on every validation because the JWKS is loaded asynchronously.
+        private static IEnumerable<SecurityKey> WithPostQuantumKeys(IEnumerable<SecurityKey> keys, CasdoorOptions casdoorOptions)
+        {
+            if (keys != null)
+            {
+                foreach (var key in keys)
+                {
+                    yield return key;
+                }
+            }
+
+            var casdoorKeys = casdoorOptions.Protocols.TokenValidationParameters?.IssuerSigningKeys;
+            if (casdoorKeys == null)
+            {
+                yield break;
+            }
+            foreach (var key in casdoorKeys)
+            {
+                if (key is CasdoorPqcSecurityKey)
+                {
+                    yield return key;
+                }
+            }
         }
     }
 }
